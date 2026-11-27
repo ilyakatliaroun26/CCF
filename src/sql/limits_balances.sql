@@ -2,7 +2,6 @@ insert into credit_risk_playground.bp_od_ccf_training_snapshot
 (
     user_id,
     default_date,
-    default_reason,
     reference_date,
     rp_creation_date,
     creation_date,
@@ -53,7 +52,7 @@ od_users as (
     -- Include rows from Plutonium after the first populated date
     select
         osa.user_id,
-        s.encoded_key as instrument_id,
+        s.account_id as instrument_id,
         osa.created as rev_timestamp,
         coalesce(
             lead(rev_timestamp - interval '0.000001 second', 1) 
@@ -64,7 +63,7 @@ od_users as (
     from pu_overdraft_history as osa
     inner join pu_first_row as pfr using (user_id)
     left join dbt.mmbr_user_match cl on cl.user_id = osa.user_id
-    left join mmbr_savings_account s on s.encoded_key = cl.encoded_key and s.account_type = 'CURRENT_ACCOUNT'
+    left join geneva.mambu_n26_account_user_product_mapping s on s.account_id = cl.account_id
     where 1=1
     and rev_timestamp >= pfr.min_rev_timestamp
 	-- todo: filter more detailed for migration timestamp
@@ -74,7 +73,7 @@ od_users as (
     -- Include rows from DDB before the first Plutonium populated date
     select
         u.id as user_id,
-        s.encoded_key as instrument_id,
+        s.account_id as instrument_id,
         osa.rev_timestamp as rev_timestamp,
         osa.end_timestamp as end_timestamp,
         NULL::varchar as status,
@@ -85,7 +84,7 @@ od_users as (
     left join pu_first_row as pfr
         on u.id = pfr.user_id
     left join dbt.mmbr_user_match cl on cl.user_id = u.id
-    left join mmbr_savings_account s on s.encoded_key = cl.encoded_key and s.account_type = 'CURRENT_ACCOUNT'
+    left join geneva.mambu_n26_account_user_product_mapping s on s.account_id = cl.account_id
     where
         osa.rev_timestamp < pfr.min_rev_timestamp -- Include only historical records before Plutonium migration
 ),
@@ -216,7 +215,6 @@ reference_dates AS (
 select
     s.user_id,
     s.default_date::date,
-    s.default_reason,
     s.reference_date::timestamp as skeleton_reference_date,
     o.rp_creation_date,
     o.creation_date,
@@ -254,7 +252,6 @@ last_active_limit AS (
 limits_balances as (
 select rd.user_id
 , rd.default_date
-, rd.default_reason
 , rd.reference_date::timestamp
 , rd.rp_creation_date
 , rd.creation_date
@@ -271,7 +268,8 @@ select rd.user_id
 from reference_dates rd
 inner join od_users_enabled_limits el 
     on el.user_id = rd.user_id 
-    and rd.reference_date::timestamp between el.rev_timestamp::timestamp and el.end_timestamp::timestamp
+    and (rd.reference_date::timestamp  + INTERVAL '1 day' - INTERVAL '0.000001 second')
+        between el.rev_timestamp::timestamp and el.end_timestamp::timestamp
 LEFT JOIN last_active_limit l
     ON l.user_id = rd.user_id
 left join dbt.bp_overdraft_users uref 
@@ -300,7 +298,6 @@ WHERE (rd.product NOT IN ('OD') OR
 , final as (
 select user_id
 , default_date
-, default_reason
 , reference_date
 , rp_creation_date
 , creation_date
@@ -335,7 +332,6 @@ and user_id not in (
 select 
 user_id
 , default_date
-, default_reason
 , reference_date
 , rp_creation_date
 , creation_date

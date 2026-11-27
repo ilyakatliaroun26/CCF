@@ -13,7 +13,7 @@ kyc_process as (
     from kalium_processes as kp
     inner join base as cr
         on cr.user_id = kp.user_id
-        and kp.completed <= cr.reference_date
+        and kp.completed <= (cr.reference_date::timestamp  + INTERVAL '1 day' - INTERVAL '0.000001 second')
         and kp.type = 'KYC'
         and kp.completed is not null
     group by 1, 2
@@ -43,7 +43,8 @@ product_membership as (
     from base as cr
     inner join product_membership_raw as prd
         on cr.user_id = prd.user_id
-        and cr.reference_date >= prd.valid_from and cr.reference_date < prd.valid_until
+        and (cr.reference_date::timestamp  + INTERVAL '1 day' - INTERVAL '0.000001 second') >= prd.valid_from 
+        and (cr.reference_date::timestamp  + INTERVAL '1 day' - INTERVAL '0.000001 second') < prd.valid_until
 
 ),
 
@@ -93,8 +94,8 @@ select distinct
     u.gender,
     u.nationality,
     datediff(YEARS, u.birth_date, master.reference_date) as sd__age,
-    datediff(DAYS, kyc.first_recent_kyc_completed_at::date, master.reference_date) as sd__age_since_first_kyc,
-    datediff(DAYS, kyc.most_recent_kyc_completed_at::date, master.reference_date) as sd__age_since_last_kyc,
+    datediff(DAYS, kyc.first_recent_kyc_completed_at::date, master.reference_date) + 1 as sd__age_since_first_kyc,
+    datediff(DAYS, kyc.most_recent_kyc_completed_at::date, master.reference_date) + 1 as sd__age_since_last_kyc,
     pm.membership_product as sd__membership_product,
     li.max_daily_logins_6m as sd__max_daily_logins_6m,
     li.max_daily_logins_12m as sd__max_daily_logins_12m

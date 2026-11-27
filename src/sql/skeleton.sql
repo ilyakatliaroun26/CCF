@@ -1,3 +1,19 @@
+create table if not exists credit_risk_playground.bp_od_ccf_training_default_snapshot
+(
+	user_id VARCHAR(365)   ENCODE lzo
+	, dunning_second_reminder_date VARCHAR(365)   ENCODE lzo
+    , dunning_downgrade_date VARCHAR(365)   ENCODE lzo
+    , dunning_closure_date VARCHAR(365)   ENCODE lzo
+    , write_off_date VARCHAR(365)   ENCODE lzo
+    , dpd_90_date VARCHAR(365)   ENCODE lzo
+    , d26_insolvency_date VARCHAR(365)   ENCODE lzo
+    , infocard_date VARCHAR(365)   ENCODE lzo
+    , cb_insolvency_date VARCHAR(365)   ENCODE lzo
+    , internal_default_date VARCHAR(365)   ENCODE lzo
+    , default_date VARCHAR(365)   ENCODE lzo
+    , default_reason VARCHAR(365)   ENCODE lzo
+)
+;
 insert into credit_risk_playground.bp_od_ccf_training_default_snapshot
 (
     user_id,
@@ -8,51 +24,11 @@ insert into credit_risk_playground.bp_od_ccf_training_default_snapshot
     dpd_90_date,
     d26_insolvency_date,
     infocard_date,
-    schufa_insolvency_date,
-    crif_insolvency_date,
+    cb_insolvency_date,
     internal_default_date,
     default_date,
     default_reason
 )
-/*  ---------------------------------------------------
-    Default data ETL description
-    Owner: Credit Risk
-    Date: 2022-12-01
-    Version: v11
-
-    From RFC on Miracle (first version):
-
-    The current process in PD model development
-    is to extract default data based on using all
-    historically available data in DWH since 2017.
-    At the moment we query all of the sources into one
-    master table with default dates for each user_id.
-
-    Therefore, from the Credit Risk side, the proposal is
-    to keep it simple and replicate the existing logic of
-    sourcing all historically available default data for
-    Lisbon into the new structure.
-
-    The following default reasons are processed:
-
-    Internal:
-    --
-    1) Overdraft loan cancellations (dunning)
-    2) N26 bankruptcy flags
-    3) Write-offs
-        Note: not a default reason, but we add it as a
-        bad flag in rder not to miss any default events
-    4) TBIL loan cancellations (infocards)
-
-    External:
-    --
-    6) Schufa UTP triggers (Merkmale)
-    7) CRIF UTP triggers (P score)
-    --------------------------------------------------- */
-
-/*  ---------------------------------------------------
-    Base
-    --------------------------------------------------- */
 
 with pu_first_row as (
     select
@@ -66,23 +42,22 @@ with pu_first_row as (
     -- Include rows from Plutonium after the first populated date
     select
         osa.user_id,
-        s.encoded_key as instrument_id,
+        s.account_id as instrument_id,
         osa.created as rev_timestamp,
         case when osa.status = 'ENABLED' then 1 else 0 end as enabled
     from pu_overdraft_history as osa
-    inner join pu_first_row as pfr using (user_id)
+     inner join pu_first_row as pfr using (user_id)
     left join dbt.mmbr_user_match cl on cl.user_id = osa.user_id
-    left join mmbr_savings_account s on s.encoded_key = cl.encoded_key and s.account_type = 'CURRENT_ACCOUNT'
+    left join geneva.mambu_n26_account_user_product_mapping s on s.account_id = cl.account_id
     where 1=1
     and rev_timestamp >= pfr.min_rev_timestamp
-	-- todo: filter more detailed for migration timestamp
 
     union all
 
     -- Include rows from DDB before the first Plutonium populated date
     select
         u.id as user_id,
-        s.encoded_key as instrument_id,
+        s.account_id as instrument_id,
         osa.rev_timestamp,
         osa.enabled
     from ddb_overdraft_settings_aud as osa
@@ -90,7 +65,7 @@ with pu_first_row as (
     left join pu_first_row as pfr
         on u.id = pfr.user_id
     left join dbt.mmbr_user_match cl on cl.user_id = u.id
-    left join mmbr_savings_account s on s.encoded_key = cl.encoded_key and s.account_type = 'CURRENT_ACCOUNT'
+    left join geneva.mambu_n26_account_user_product_mapping s on s.account_id = cl.account_id
     where
         osa.rev_timestamp < pfr.min_rev_timestamp -- Include only historical records before Plutonium migration
 )
@@ -128,7 +103,7 @@ GROUP BY 1, 2
     inner join overdrafts o on o.user_id = a.id
         where status in ('BO_2nd_Official_Notice','BO_2nd_Official_Notice_OD',
                          'BO_Revocation_Premium','Account_closed','BO_Account_Closure')
-            and rev_tstmp::date <= '2025-10-31'::date
+            and rev_tstmp::date <= '2026-06-30'::date
             and o.creation_date::date <= a.rev_tstmp::date
     group by
         a.id
@@ -180,7 +155,7 @@ new_dunning_status as (
     where action in ('SECOND_OFFICIAL_NOTIFICATION','SEND_SECOND_OFFICIAL_REMINDER_EMAIL',
                          'SEND_USER_DOWNGRADE_EMAIL','SEND_CLOSURE_EMAIL', 
                          'ACCOUNT_CLOSED_EMAIL', 'SECOND_OFFICIAL_REMINDER')
-        and created_at::date <= '2025-10-31'::date
+        and created_at::date <= '2026-06-30'::date
         and o.creation_date::date <= a.created_at::date
     group by
         a.user_id
@@ -227,8 +202,8 @@ Insolve26 as (
     left join public.neodymium_participant np on ni.id = np.garnishment_id
     inner join overdrafts o on o.user_id = np.customer_id
     where np.type = 'RESPONDENT'
-        and ni.origin_date::date <= '2025-10-31'::date
-        and np.created::date <= '2025-10-31'::date
+        and ni.origin_date::date <= '2026-06-30'::date
+        and np.created::date <= '2026-06-30'::date
         and o.creation_date::date <= ni.origin_date::date
         and o.creation_date::date <= np.created::date
     group by np.customer_id
@@ -243,16 +218,11 @@ Insolve26 as (
 base as (
     select
         a.user_id,
-        case
-            when sum(case when closure_type = 'AML' then 1 else 0 end ) >=1 then 'AML'
-            when sum(case when closure_type = 'DUNNING' then 1 else 0 end) >= 1 then 'DUNNING'
-            else 'OTHER'
-        end as closure_type,
-        max(write_off_dt) as write_off_dt,
+        min(write_off_dt) as write_off_dt,
         sum(eur_value)*-1 as "value"
     from dbt.ucm_stg_od_write_off_txns a
     inner join overdrafts o on o.user_id = a.user_id
-    where write_off_dt::date <= '2025-10-31'::date
+    where write_off_dt::date <= '2026-06-30'::date
     and o.creation_date::date <= a.write_off_dt::date
     group by 1
 ),
@@ -280,7 +250,7 @@ defaulted_arrears as (
         min(da.end_time)::date as dpd_90_date
     from daily_arrears da
     inner join overdrafts o on o.user_id = da.user_id
-    where end_time::date <= '2025-10-31'::date
+    where end_time::date <= '2026-06-30'::date
     and o.creation_date::date <= da.end_time::date
     and dpd = 90
     group by da.user_id
@@ -289,27 +259,7 @@ defaulted_arrears as (
 credit_write_offs as (
     select
         mum.user_id,
-        mla.encoded_key,
-        substring(
-            mla.encoded_key, 0, 9
-        ) || '-' || substring(mla.encoded_key, 9, 4) || '-'
-        || substring(
-            mla.encoded_key, 13, 4
-        ) || '-' || substring(
-            mla.encoded_key, 17, 4
-        ) || '-' || substring(mla.encoded_key, 21, 12)
-        as encoded_key_old_format,
-        case
-            when lpm.product = 'consumer_credit' then 'Credit'
-            when lpm.product = 'installment_loans' then 'TBIL'
-            when lpm.product = 'repayment_plans' then 'RP_PHASE2'
-            else lpm.product end as credit_product,
-        c.rp_phase_1_user,
-        c.suspicious_closure,
-        c.missing_closure_on,
-        c.closure_type as main_account_closure_type,
-        c.write_off_dt as main_account_write_off_dt,
-        max(lt.entry_date) as write_off_dt
+        min(lt.entry_date) as write_off_dt
     from public.mmbr_loan_transaction as lt
     inner join public.mmbr_loan_account as mla
         on lt.parent_account_key = mla.encoded_key
@@ -323,9 +273,9 @@ credit_write_offs as (
         on mla.account_holder_key = mum.mmbr_client_key
     left join dbt.stg_write_off_closures as c using (user_id)
     inner join overdrafts o on o.user_id = mum.user_id
-    where lt.entry_date <= '2025-10-31'::date
+    where lt.entry_date <= '2026-06-30'::date
     and o.creation_date::date <= lt.entry_date::date
-    group by 1, 2, 3, 4, 5, 6, 7, 8, 9
+    group by 1
 ),
 
 all_write_offs as (
@@ -371,7 +321,7 @@ TBIL_infocards as (
     -- tbil dunning-related infocards
     where t.name in ('TRANSACTION_BASED_INSTALMENT_LOAN_COLLECTION_PROCESS_ACTION_FOUR')
     and i.created::date >= '2020-11-29' --first infocard created (source TBIL arrears dashboard)
-    and i.created::date <= '2025-10-31'::date
+    and i.created::date <= '2026-06-30'::date
     and o.creation_date::date <= i.created::date
 ),
 
@@ -414,7 +364,7 @@ ccra as (
     inner join overdrafts o on o.user_id = a.user_id
     where rating in ('N', 'O', 'P')
         and provider like 'SCHUFA%%'
-        and requested_on::date <= '2025-10-31'::date
+        and requested_on::date <= '2026-06-30'::date
         and o.creation_date::date <= a.requested_on::date
 ),
 
@@ -434,7 +384,7 @@ csr as (
                 )
             )
         )
-        and requested_on::date <= '2025-10-31'::date
+        and requested_on::date <= '2026-06-30'::date
         and o.creation_date::date <= a.requested_on::date
 ),
 
@@ -450,6 +400,18 @@ schufa as (
         ccra.user_id
 ),
 
+
+bureaucratium as (
+    select 
+        bucrph.user_id,
+        min(requested_on) as rev_timestamp
+    from private.bureaucratium_user_credit_risk_profile_historical bucrph
+    inner join overdrafts o on o.user_id = bucrph.user_id 
+        where default_status = true
+        and requested_on::date <= '2026-06-30'::date
+        and o.creation_date::date <= bucrph.requested_on::date
+    group by 1
+), 
 
 /*  ---------------------------------------------------
     CRIF UTP triggers (only for AUT users)
@@ -467,10 +429,33 @@ crif as (
     inner join overdrafts o on o.user_id = a.user_id
     where rating in ('P')
             and provider in ('CRIF')
-            and requested_on::date <= '2025-10-31'::date
+            and requested_on::date <= '2026-06-30'::date
             and o.creation_date::date <= a.requested_on::date
     group by
     a.user_id
+),
+
+external_data as (
+    select * 
+    from schufa
+    
+    union 
+    
+    select * 
+    from crif
+    
+    union 
+    
+    select * 
+    from bureaucratium
+), 
+
+external_default as (
+    select 
+    user_id 
+    , min(rev_timestamp) as rev_timestamp
+    from external_data
+    group by 1
 )
 
 select
@@ -483,8 +468,7 @@ select
     da.dpd_90_date::date as dpd_90_date,
     ins.d26_insolvency_date::date as d26_insolvency_date,
     m.infocard_date::date as infocard_date,
-    s.rev_timestamp::date as schufa_insolvency_date,
-    c.rev_timestamp::date as crif_insolvency_date,
+    s.rev_timestamp::date as cb_insolvency_date,
 
     /* due to the fact that users could in
        the past sign up with a negative credit
@@ -502,7 +486,7 @@ select
 
     /* processing first internal and then external defaults */
     case when internal_default_date is null
-    then least(schufa_insolvency_date, crif_insolvency_date)
+    then cb_insolvency_date
     else internal_default_date end as default_date,
 
     /* assigning a default reason */
@@ -514,8 +498,7 @@ select
         when default_date = dpd_90_date then 'dpd_90_date'
         when default_date = d26_insolvency_date then 'n26_insolvency_date'
         when default_date = infocard_date then 'tbil_infocard_date'
-        when default_date = schufa_insolvency_date then 'schufa_insolvency_date'
-        when default_date = crif_insolvency_date then 'crif_insolvency_date'
+        when default_date = cb_insolvency_date then 'cb_insolvency_date'
         else null
     end as default_reason
 
@@ -524,8 +507,7 @@ from overdrafts a
 left join dunning d using(user_id)
 left join write_offs w using(user_id)
 left join Insolve26 ins using(user_id)
-left join schufa s using(user_id)
-left join crif c using(user_id)
+left join external_default s using(user_id)
 left join tbil_cancellations m using(user_id)
 left join defaulted_arrears da using(user_id)
 
@@ -537,6 +519,5 @@ where least(
     dpd_90_date,
     d26_insolvency_date,
     infocard_date,
-    schufa_insolvency_date,
-    crif_insolvency_date
+    cb_insolvency_date
 ) is not null
