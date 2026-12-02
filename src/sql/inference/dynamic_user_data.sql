@@ -98,8 +98,8 @@ select distinct
     u.gender,
     u.nationality,
     datediff(YEARS, u.birth_date, master.reference_date) as sd__age,
-    datediff(DAYS, kyc.first_recent_kyc_completed_at::date, master.reference_date) as sd__age_since_first_kyc,
-    datediff(DAYS, kyc.most_recent_kyc_completed_at::date, master.reference_date) as sd__age_since_last_kyc,
+    datediff(DAYS, kyc.first_recent_kyc_completed_at::date, master.reference_date) + 1 as sd__age_since_first_kyc,
+    datediff(DAYS, kyc.most_recent_kyc_completed_at::date, master.reference_date) + 1 as sd__age_since_last_kyc,
     pm.membership_product as sd__membership_product,
     li.max_daily_logins_6m as sd__max_daily_logins_6m,
     li.max_daily_logins_12m as sd__max_daily_logins_12m
